@@ -1041,12 +1041,47 @@
       align-items: center;
       justify-content: center;
       margin-top: 10px;
+      position: relative;
     }
     .setup-shot-frame img {
       width: 100%;
       height: 100%;
       object-fit: contain;
       display: block;
+      position: relative;
+      z-index: 2;
+    }
+
+    /* Анимированный скелетон при загрузке изображений и плавное появление */
+    .shot-skeleton {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      background: linear-gradient(110deg, #121216 25%, #1E1C24 45%, #121216 65%);
+      background-size: 200% 100%;
+      animation: dpShimmer 1.35s linear infinite;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    .setup-shot-frame.img-loaded .shot-skeleton {
+      opacity: 0;
+    }
+    .setup-shot-frame img.lazy-fade {
+      opacity: 0;
+      transition: opacity 0.28s ease, transform 0.25s ease;
+    }
+    .setup-shot-frame.img-loaded img.lazy-fade {
+      opacity: 1;
+    }
+    @keyframes dpShimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    /* Оптимизация рендера карточек автосалона вне видимой области экрана */
+    .showroom-card-opt {
+      content-visibility: auto;
+      contain-intrinsic-size: 340px;
     }
 
     /* Приближённый кадр автомобиля на подиуме автосалона */
@@ -4041,10 +4076,16 @@
         imgEl.src = src.replace(/\.png(\?.*)?$/i, '.jpg$1');
         return;
       }
+      imgEl.closest('.setup-shot-frame')?.classList.add('img-loaded');
       imgEl.style.display = 'none';
       if (imgEl.nextElementSibling) {
         imgEl.nextElementSibling.style.display = 'flex';
       }
+    }
+
+    function handleShowroomImgLoad(imgEl) {
+      if (!imgEl) return;
+      imgEl.closest('.setup-shot-frame')?.classList.add('img-loaded');
     }
 
     function buildShowroomMergedList(remoteRows = [], configOverrides = {}) {
@@ -4262,7 +4303,7 @@
       const sortSelect = document.getElementById('showroom-sort-select');
       const maxLvlSelect = document.getElementById('showroom-max-level');
       if (sortSelect) sortSelect.value = 'default';
-      if (maxLvlSelect) maxLvlSelect.value = 'all';
+      if (maxLvlSelect) maxLvlSelect.value = '';
       if (state.activeWikiSection === 'showroom') {
         setWikiUrlHash('showroom', state.showroomSubtab);
       }
@@ -4515,23 +4556,29 @@
 
       if (!list.length) {
         const emptyText = isLimitedTab && !state.limitedCars.length
-          ? `Лимитированные автомобили пока не добавлены.${canEdit ? ' Нажмите «+ Добавить лимитированное авто», чтобы добавить первую машину.' : ''}`
-          : 'Автомобили по заданному фильтру не найдены.';
+          ? 'Список лимитированных автомобилей пока пуст. Персонал может добавить редкие или ивентовые авто кнопкой «+ Добавить лимитированное авто».'
+          : 'По вашему запросу автомобили не найдены.';
         gridEl.innerHTML = `<div class="card-dark" style="grid-column:1/-1; color:#AAA;">${esc(emptyText)}</div>`;
         return;
       }
 
-      gridEl.innerHTML = list.map(car => {
+      gridEl.innerHTML = list.map((car, idx) => {
         const isEditing = state.editingShowroomCarId === car.id;
         const showComment = hasVisibleCarComment(car.comment);
         const shotFrameClass = car.isLimited ? 'limited-shot-frame' : 'showroom-shot-frame';
         const cardStyle = car.isLimited ? 'border-color: rgba(242, 183, 5, 0.35);' : '';
+        const isPriority = idx < 6;
+        const imgLoadAttrs = isPriority
+          ? 'fetchpriority="high" decoding="async"'
+          : 'loading="lazy" decoding="async"';
         return `
-          <div class="card-dark" style="${cardStyle}">
+          <div class="card-dark showroom-card-opt" style="${cardStyle}">
             <div class="setup-shot-frame ${shotFrameClass}" style="margin-top:0;">
-              <img src="${esc(car.img)}" alt="${esc(car.name)}" loading="lazy"
+              <div class="shot-skeleton" aria-hidden="true"></div>
+              <img class="lazy-fade" src="${esc(car.img)}" alt="${esc(car.name)}" ${imgLoadAttrs}
+                onload="handleShowroomImgLoad(this)"
                 onerror="handleShowroomImgError(this)">
-              <div style="display:none; width:100%; height:100%; align-items:center; justify-content:center; flex-direction:column; padding:12px; text-align:center; color:#888; font-family:var(--font-mono); font-size:11px;">
+              <div style="display:none; position:relative; z-index:2; width:100%; height:100%; align-items:center; justify-content:center; flex-direction:column; padding:12px; text-align:center; color:#888; font-family:var(--font-mono); font-size:11px;">
                 <div>Файл ${esc(car.img)}</div>
                 <div style="color:#666; margin-top:4px;">Поместите в корень репозитория</div>
               </div>
@@ -6488,6 +6535,7 @@
       closeWikiMediaModal,
       publishWikiArticle,
       deleteWikiArticle,
+      handleShowroomImgLoad,
       handleShowroomImgError,
       switchShowroomSubtab,
       toggleLimitedCarForm,
