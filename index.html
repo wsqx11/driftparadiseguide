@@ -8120,10 +8120,12 @@
     function launchSmoothTabReveal(targets) {
       if (!targets || !targets.length) return;
       const mySeq = ++dpTabRevealSeq;
+      clearTimeout(dpSeasonEngine.ledgeRevealTimer);
       if (dpSeasonEngine.theme === 'newyear') {
-        // Прячем снежные шапки старой вкладки на время 280мс перелёта, чтобы не было лишних reflow и мигания
+        // Держим снежные шапки скрытыми на всё время анимации (запас 2000мс снимается ровно по завершению перехода — 0 миганий!)
         dpSeasonEngine.ledges = [];
-        dpSeasonEngine.tabAnimUntil = performance.now() + 300;
+        dpSeasonEngine.ledgeDirty = false;
+        dpSeasonEngine.tabAnimUntil = performance.now() + 2000;
       }
       // Двойной rAF гарантирует старт GPU-перехода ПОСЛЕ завершения всей раскладки (60-144 FPS без рывков)
       requestAnimationFrame(() => {
@@ -8136,16 +8138,21 @@
             clearTimeout(el._dpRevealTimer);
             el._dpRevealTimer = setTimeout(() => {
               el.classList.remove('dp-tab-content-enter');
-            }, 320);
+            }, 300);
           });
           if (dpSeasonEngine.theme === 'newyear') {
             clearTimeout(dpSeasonEngine.ledgeRevealTimer);
             dpSeasonEngine.ledgeRevealTimer = setTimeout(() => {
               if (mySeq !== dpTabRevealSeq || dpSeasonEngine.theme !== 'newyear') return;
+              // Сначала снимаем transform-класс, чтобы getBoundingClientRect() дал точные финальные координаты без сдвига
+              targets.forEach(el => {
+                clearTimeout(el._dpRevealTimer);
+                el.classList.remove('dp-tab-content-enter');
+              });
               dpSeasonEngine.tabAnimUntil = 0;
               dpSeasonEngine.ledgeFadeStart = performance.now();
               dpSeasonScanSnowLedges(true);
-            }, 295);
+            }, 305);
           }
         });
       });
@@ -8220,7 +8227,11 @@
       // Синхронно обновляем зимний слой и фон back.jpg ДО старта анимации появления контента
       if (dpSeasonEngine.theme === 'newyear') {
         dpRenderStaticWinterLayer(true);
-        if (!revealTargets.length) dpSeasonScanSnowLedges(true);
+        if (!revealTargets.length) {
+          dpSeasonEngine.tabAnimUntil = 0;
+          dpSeasonEngine.ledgeDirty = true;
+          dpSeasonScanSnowLedges(true);
+        }
       }
 
       if (revealTargets.length) {
@@ -8239,6 +8250,9 @@
         if (panel) panel.style.display = t === target ? 'block' : 'none';
         if (btn) btn.classList.toggle('active', t === target);
       });
+      if (dpSeasonEngine.theme === 'newyear') {
+        dpSeasonEngine.ledgeDirty = true;
+      }
 
       if (options.updateHash !== false && document.getElementById('tab-moderation')?.classList.contains('active')) {
         setAppUrlHash('#moderation/' + target);
@@ -18792,8 +18806,16 @@
     function dpSeasonScanSnowLedges(force = false) {
       const now = performance.now();
       if (dpSeasonEngine.tabAnimUntil && now < dpSeasonEngine.tabAnimUntil) return;
-      if (!force && now - dpSeasonEngine.lastLedgeScan < 360) return;
+      if (!force && !dpSeasonEngine.ledgeDirty && now - dpSeasonEngine.lastLedgeScan < 360) return;
       dpSeasonEngine.lastLedgeScan = now;
+      dpSeasonEngine.ledgeDirty = false;
+      dpSeasonEngine.lastLedgeScrollY = window.scrollY || window.pageYOffset || 0;
+
+      const activeTab = document.querySelector('.tab-view.active');
+      if (!activeTab) {
+        dpSeasonEngine.ledges = [];
+        return;
+      }
 
       const W = dpSeasonEngine.width;
       const H = dpSeasonEngine.height;
@@ -18801,16 +18823,14 @@
       const list = [];
       const selectors = ['.card-dark', '.media-frame', '.wiki-section-card', '.filter-toolbar', '.spots-map-shell', '.news-card', '.lb-kpi-card'];
 
-      const els = document.querySelectorAll(selectors.join(','));
-      const seen = new Set();
-      for (let i = 0; i < els.length && list.length < 30; i++) {
+      const els = activeTab.querySelectorAll(selectors.join(','));
+      for (let i = 0; i < els.length && list.length < 32; i++) {
         const el = els[i];
-        if (seen.has(el)) continue;
-        seen.add(el);
         const r = el.getBoundingClientRect();
         if (r.width < 110 || r.height < 42) continue;
-        if (r.bottom < 0 || r.top > H - 22 || r.right < 0 || r.left > W) continue;
-        if (r.top < hdrBottom + 6) continue;
+        if (r.right < 0 || r.left > W) continue;
+        // Берём с мягким запасом под шапку и футер — обрезка идёт плавным clip() на canvas без резкого исчезновения!
+        if (r.top < hdrBottom - 18 || r.top > H + 12) continue;
         list.push({
           el,
           left: r.left + 4,
@@ -19659,7 +19679,7 @@
         if (dpSeasonEngine.theme !== 'default') dpSeasonResizeCanvas();
       });
       window.addEventListener('scroll', () => {
-        if (dpSeasonEngine.theme === 'newyear') dpSeasonScanSnowLedges(true);
+        if (dpSeasonEngine.theme === 'newyear') dpSeasonEngine.ledgeDirty = true;
       }, { passive: true });
 
       window.addEventListener('pointerdown', (e) => {
@@ -20807,7 +20827,9 @@
     }
 
     function dpSeasonRenderWinter(bgCtx, fgCtx, W, H, t) {
-      dpSeasonScanSnowLedges(false);
+      const curScrollY = window.scrollY || window.pageYOffset || 0;
+      const scrollChanged = dpSeasonEngine.lastLedgeScrollY !== curScrollY;
+      dpSeasonScanSnowLedges(scrollChanged || Boolean(dpSeasonEngine.ledgeDirty));
       const floorY = dpSeasonGetFloorBaseY(H);
 
       // ===== ЗАДНИЙ ПЛАН (ПОД БЛОКАМИ) =====
@@ -20902,47 +20924,52 @@
       }
 
       // ===== ПЕРЕДНИЙ ПЛАН (ПОВЕРХ БЛОКОВ, НО НЕ ЗАКРЫВАЕТ FOOTER!): СУГРОБЫ, ПОЛ, ПОДАРКИ, СНЕЖКИ, СНЕГОВИКИ =====
-      // 1. Сугробы на верхних гранях видимых окон (не заходят на футер, плавно проявляются после перехода вкладки)
-      const ledgeFadeElapsed = dpSeasonEngine.ledgeFadeStart ? (performance.now() - dpSeasonEngine.ledgeFadeStart) : 999;
-      const ledgeAlpha = ledgeFadeElapsed >= 180 ? 1 : Math.max(0, Math.min(1, ledgeFadeElapsed / 180));
-      if (ledgeAlpha < 1) {
+      // 1. Сугробы на верхних гранях видимых окон (с мягким clip под шапку и футер — без мерцания на границах!)
+      const hdrClipTop = dpSeasonGetHeaderBottom();
+      const clipH = Math.max(0, floorY - hdrClipTop);
+      if (dpSeasonEngine.ledges.length && clipH > 0) {
+        const ledgeFadeElapsed = dpSeasonEngine.ledgeFadeStart ? (performance.now() - dpSeasonEngine.ledgeFadeStart) : 999;
+        const ledgeAlpha = ledgeFadeElapsed >= 200 ? 1 : Math.max(0, Math.min(1, ledgeFadeElapsed / 200));
         fgCtx.save();
-        fgCtx.globalAlpha = ledgeAlpha;
-      }
-      for (let l = 0; l < dpSeasonEngine.ledges.length; l++) {
-        const ledge = dpSeasonEngine.ledges[l];
-        if (ledge.top > floorY - 4) continue;
-        const cols = ledge.cols;
-        const step = ledge.width / (cols.length - 1);
-
-        for (let i = 1; i < cols.length - 1; i++) {
-          const avg = (cols[i - 1] + cols[i] * 2 + cols[i + 1]) * 0.25;
-          cols[i] += (avg - cols[i]) * 0.03;
-        }
-
         fgCtx.beginPath();
-        fgCtx.moveTo(ledge.left, ledge.top + 3);
-        for (let i = 0; i < cols.length; i++) {
-          const px = ledge.left + i * step;
-          const py = ledge.top - cols[i];
-          if (i === 0) fgCtx.lineTo(px, py);
-          else {
-            const prevX = ledge.left + (i - 1) * step;
-            const prevY = ledge.top - cols[i - 1];
-            fgCtx.quadraticCurveTo(prevX, prevY, (prevX + px) * 0.5, (prevY + py) * 0.5);
-          }
+        fgCtx.rect(0, hdrClipTop, W, clipH);
+        fgCtx.clip();
+        if (ledgeAlpha < 1) {
+          fgCtx.globalAlpha = ledgeAlpha;
         }
-        fgCtx.lineTo(ledge.right, ledge.top + 3);
-        fgCtx.closePath();
+        for (let l = 0; l < dpSeasonEngine.ledges.length; l++) {
+          const ledge = dpSeasonEngine.ledges[l];
+          if (ledge.top > floorY + 12 || ledge.top < hdrClipTop - 18) continue;
+          const cols = ledge.cols;
+          const step = ledge.width / (cols.length - 1);
 
-        const g = fgCtx.createLinearGradient(0, ledge.top - 16, 0, ledge.top + 4);
-        g.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
-        g.addColorStop(0.7, 'rgba(226, 243, 255, 0.92)');
-        g.addColorStop(1, 'rgba(176, 219, 245, 0.72)');
-        fgCtx.fillStyle = g;
-        fgCtx.fill();
-      }
-      if (ledgeAlpha < 1) {
+          for (let i = 1; i < cols.length - 1; i++) {
+            const avg = (cols[i - 1] + cols[i] * 2 + cols[i + 1]) * 0.25;
+            cols[i] += (avg - cols[i]) * 0.03;
+          }
+
+          fgCtx.beginPath();
+          fgCtx.moveTo(ledge.left, ledge.top + 3);
+          for (let i = 0; i < cols.length; i++) {
+            const px = ledge.left + i * step;
+            const py = ledge.top - cols[i];
+            if (i === 0) fgCtx.lineTo(px, py);
+            else {
+              const prevX = ledge.left + (i - 1) * step;
+              const prevY = ledge.top - cols[i - 1];
+              fgCtx.quadraticCurveTo(prevX, prevY, (prevX + px) * 0.5, (prevY + py) * 0.5);
+            }
+          }
+          fgCtx.lineTo(ledge.right, ledge.top + 3);
+          fgCtx.closePath();
+
+          const g = fgCtx.createLinearGradient(0, ledge.top - 16, 0, ledge.top + 4);
+          g.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+          g.addColorStop(0.7, 'rgba(226, 243, 255, 0.92)');
+          g.addColorStop(1, 'rgba(176, 219, 245, 0.72)');
+          fgCtx.fillStyle = g;
+          fgCtx.fill();
+        }
         fgCtx.restore();
       }
 
